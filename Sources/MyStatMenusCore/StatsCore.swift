@@ -10,7 +10,7 @@ public enum StatsConfiguration {
     /// cadence so they never block the once-a-second cheap sampling loop.
     public static let processSampleIntervalSeconds: TimeInterval = 3
     public static let publicIPRefreshIntervalSeconds: TimeInterval = 300
-    public static let maxProcessRows = 5
+    public static let maxProcessRows = 10
 
     public static var samplesPerVisualUpdate: Int {
         max(1, Int(visualUpdateIntervalSeconds / sampleIntervalSeconds))
@@ -102,6 +102,7 @@ public struct StatReading: Sendable {
     public let localIPv4: String?
     public let localIPv6: String?
     public let interfaces: [NetworkInterfaceInfo]
+    public let coreCount: Int
 
     public init(
         cpuLoad: Double,
@@ -116,7 +117,8 @@ public struct StatReading: Sendable {
         publicIPv4: String? = nil,
         localIPv4: String? = nil,
         localIPv6: String? = nil,
-        interfaces: [NetworkInterfaceInfo] = []
+        interfaces: [NetworkInterfaceInfo] = [],
+        coreCount: Int = 0
     ) {
         self.cpuLoad = cpuLoad
         self.cpuLoad5 = cpuLoad5
@@ -131,6 +133,7 @@ public struct StatReading: Sendable {
         self.localIPv4 = localIPv4
         self.localIPv6 = localIPv6
         self.interfaces = interfaces
+        self.coreCount = coreCount
     }
 }
 
@@ -155,6 +158,7 @@ public struct StatsSnapshot: Sendable {
     public let loadHistory: [Double]
     public let topCPUProcesses: [CPUProcess]
     public let topNetworkProcesses: [NetworkProcess]
+    public let coreCount: Int
 
     public static let empty = StatsSnapshot(
         cpuLoad: 0,
@@ -188,7 +192,8 @@ public struct StatsSnapshot: Sendable {
         interfaces: [NetworkInterfaceInfo] = [],
         loadHistory: [Double] = [],
         topCPUProcesses: [CPUProcess] = [],
-        topNetworkProcesses: [NetworkProcess] = []
+        topNetworkProcesses: [NetworkProcess] = [],
+        coreCount: Int = 0
     ) {
         self.cpuLoad = cpuLoad
         self.cpuLoad5 = cpuLoad5
@@ -210,6 +215,7 @@ public struct StatsSnapshot: Sendable {
         self.loadHistory = loadHistory
         self.topCPUProcesses = topCPUProcesses
         self.topNetworkProcesses = topNetworkProcesses
+        self.coreCount = coreCount
     }
 
     /// Folds a cheap per-second reading in, carrying forward the expensive
@@ -235,7 +241,8 @@ public struct StatsSnapshot: Sendable {
             interfaces: reading.interfaces,
             loadHistory: (loadHistory + [reading.cpuLoad]).suffixArray(maxSamples),
             topCPUProcesses: topCPUProcesses,
-            topNetworkProcesses: topNetworkProcesses
+            topNetworkProcesses: topNetworkProcesses,
+            coreCount: reading.coreCount
         )
     }
 
@@ -265,7 +272,8 @@ public struct StatsSnapshot: Sendable {
             interfaces: interfaces,
             loadHistory: loadHistory,
             topCPUProcesses: topCPUProcesses ?? self.topCPUProcesses,
-            topNetworkProcesses: topNetworkProcesses ?? self.topNetworkProcesses
+            topNetworkProcesses: topNetworkProcesses ?? self.topNetworkProcesses,
+            coreCount: coreCount
         )
     }
 }
@@ -327,14 +335,16 @@ public enum NetworkGraphLayout {
     /// `capacity` fixes the number of bar slots so the graph renders at full
     /// resolution from the first sample (see ``CPUGraphLayout/bars``). `inset`
     /// reserves symmetric headroom at the top and bottom so a peak bar never
-    /// reaches the edge.
-    public static func bars(rxHistory: [Double], txHistory: [Double], size: CGSize, capacity: Int? = nil, inset: CGFloat = 0) -> [GraphBar] {
+    /// reaches the edge. `referenceFloor` is the minimum full-scale value (in
+    /// bytes/sec): the scale never drops below it, so quiet periods read as
+    /// quiet instead of being amplified to fill the graph.
+    public static func bars(rxHistory: [Double], txHistory: [Double], size: CGSize, capacity: Int? = nil, inset: CGFloat = 0, referenceFloor: Double = 0) -> [GraphBar] {
         let count = max(rxHistory.count, txHistory.count)
         guard count > 0 else {
             return []
         }
 
-        let peak = max(max(rxHistory.max() ?? 0, txHistory.max() ?? 0), 1)
+        let peak = max(max(rxHistory.max() ?? 0, txHistory.max() ?? 0), max(referenceFloor, 1))
         let midY = size.height / 2
         let usableHalf = max(size.height / 2 - inset, 0)
         let slots = max(capacity ?? count, count)
@@ -369,13 +379,16 @@ public enum LoadGraphLayout {
     /// graph and 0 near the bottom. `capacity` fixes the horizontal resolution
     /// so the line fills in from the right edge instead of stretching as history
     /// accumulates. `topInset`/`bottomInset` reserve vertical headroom so the
-    /// stroked line is never clipped at the peak or the trough.
-    public static func points(history: [Double], size: CGSize, capacity: Int? = nil, topInset: CGFloat = 0, bottomInset: CGFloat = 0) -> (points: [CGPoint], peak: Double) {
+    /// stroked line is never clipped at the peak or the trough. `referenceFloor`
+    /// is the minimum full-scale value (e.g. logical core count for load) so a
+    /// quiet machine reads as lightly loaded instead of scaling its small peak
+    /// to the top.
+    public static func points(history: [Double], size: CGSize, capacity: Int? = nil, topInset: CGFloat = 0, bottomInset: CGFloat = 0, referenceFloor: Double = 0) -> (points: [CGPoint], peak: Double) {
         guard !history.isEmpty else {
             return ([], 0)
         }
 
-        let peak = max(history.max() ?? 0, 0.01)
+        let peak = max(max(history.max() ?? 0, referenceFloor), 0.01)
         let slots = max(capacity ?? history.count, history.count)
         let stepX = slots > 1 ? size.width / CGFloat(slots - 1) : 0
         let offset = slots - history.count
@@ -444,24 +457,29 @@ public enum NettopParser {
         let previous = blocks[blocks.count - 2]
         let latest = blocks[blocks.count - 1]
 
-        let processes = latest.compactMap { pid, row -> NetworkProcess? in
+        // Keep every process (including idle ones) so the caller can show a
+        // stable top-N list. Order by current rate, then by cumulative bytes,
+        // then pid — deterministic, so idle rows don't shuffle between samples.
+        let ranked = latest.map { pid, row -> (process: NetworkProcess, cumulative: Double) in
             let before = previous[pid]
             let rxDelta = max(row.rxBytes - (before?.rxBytes ?? row.rxBytes), 0)
             let txDelta = max(row.txBytes - (before?.txBytes ?? row.txBytes), 0)
-            guard rxDelta > 0 || txDelta > 0 else {
-                return nil
-            }
-            return NetworkProcess(
+            let process = NetworkProcess(
                 id: pid,
                 name: row.name,
                 rxBytesPerSecond: rxDelta / safeInterval,
                 txBytesPerSecond: txDelta / safeInterval
             )
+            return (process, row.rxBytes + row.txBytes)
         }
 
-        return processes.sorted {
-            ($0.rxBytesPerSecond + $0.txBytesPerSecond) > ($1.rxBytesPerSecond + $1.txBytesPerSecond)
-        }
+        return ranked.sorted { lhs, rhs in
+            let lhsRate = lhs.process.rxBytesPerSecond + lhs.process.txBytesPerSecond
+            let rhsRate = rhs.process.rxBytesPerSecond + rhs.process.txBytesPerSecond
+            if lhsRate != rhsRate { return lhsRate > rhsRate }
+            if lhs.cumulative != rhs.cumulative { return lhs.cumulative > rhs.cumulative }
+            return lhs.process.id < rhs.process.id
+        }.map(\.process)
     }
 
     private static func blocks(in output: String) -> [[Int32: Row]] {
@@ -508,6 +526,42 @@ public enum NettopParser {
         close()
 
         return blocks
+    }
+}
+
+// MARK: - top parsing
+
+public enum TopParser {
+    /// Parses the output of `top -l 2 -o cpu -stats pid,cpu,command`. The second
+    /// sample reports CPU usage over the sample interval (instantaneous, where
+    /// 100% == one core), so we keep rows from the LAST header onward. Unlike
+    /// per-process libproc calls, `top` sees every process (including system
+    /// ones owned by other users). `excluding` drops specific pids — used to
+    /// hide our own `top` invocation, which would otherwise rank in every sample.
+    public static func processes(from output: String, limit: Int, excluding excludedPIDs: Set<Int32> = []) -> [CPUProcess] {
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+
+        guard let headerIndex = lines.lastIndex(where: { line in
+            let upper = line.uppercased()
+            return upper.contains("PID") && upper.contains("COMMAND")
+        }) else {
+            return []
+        }
+
+        var processes: [CPUProcess] = []
+        for line in lines[(headerIndex + 1)...] {
+            let columns = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+            guard columns.count >= 3, let pid = Int32(columns[0]), let cpu = Double(columns[1]) else {
+                continue
+            }
+            guard !excludedPIDs.contains(pid) else {
+                continue
+            }
+            let name = columns[2...].joined(separator: " ")
+            processes.append(CPUProcess(id: pid, name: name, cpuPercent: cpu))
+        }
+
+        return Array(processes.sorted { $0.cpuPercent > $1.cpuPercent }.prefix(limit))
     }
 }
 

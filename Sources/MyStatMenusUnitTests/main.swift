@@ -187,14 +187,52 @@ func testNettopParserComputesRatesFromBlockDelta() {
 
     let processes = NettopParser.processes(from: output, interval: 1)
 
-    expect(processes.count == 2, "expected processes present in both blocks with traffic", testName: testName)
-    expect(processes.first?.name == "foo", "expected highest-traffic process first", testName: testName)
-    expect(processes.first?.id == 10, "expected pid parsed from name.pid", testName: testName)
-    expect(processes.first?.rxBytesPerSecond == 1000, "expected rx delta divided by interval", testName: testName)
-    expect(processes.first?.txBytesPerSecond == 500, "expected tx delta divided by interval", testName: testName)
-    expect(processes.last?.name == "bar", "expected lower-traffic process last", testName: testName)
-    expect(processes.last?.rxBytesPerSecond == 50, "expected bar rx delta", testName: testName)
-    expect(!processes.contains { $0.name == "baz" }, "expected process missing from first block to be skipped", testName: testName)
+    // Idle processes are kept (rate 0) so the caller can show a stable top-N;
+    // ordering is by current rate, then cumulative bytes, then pid.
+    expect(processes.count == 3, "expected all processes retained, including idle ones", testName: testName)
+    expect(processes[0].name == "foo", "expected highest-traffic process first", testName: testName)
+    expect(processes[0].id == 10, "expected pid parsed from name.pid", testName: testName)
+    expect(processes[0].rxBytesPerSecond == 1000, "expected rx delta divided by interval", testName: testName)
+    expect(processes[0].txBytesPerSecond == 500, "expected tx delta divided by interval", testName: testName)
+    expect(processes[1].name == "bar", "expected second-highest next", testName: testName)
+    expect(processes[1].rxBytesPerSecond == 50, "expected bar rx delta", testName: testName)
+    expect(processes[2].name == "baz", "expected idle process (latest-only) retained last", testName: testName)
+    expect(processes[2].rxBytesPerSecond == 0 && processes[2].txBytesPerSecond == 0, "expected idle process at zero rate", testName: testName)
+}
+
+@MainActor
+func testTopParserReadsSecondSampleAndKeepsTopN() {
+    let testName = #function
+    let output = """
+    Processes: 700 total
+    Load Avg: 2.00
+    CPU usage: 10% user
+    PID    CPU   COMMAND
+    1      99.0  firstsample
+    Processes: 700 total
+    Load Avg: 2.00
+    CPU usage: 10% user
+    PID    CPU   COMMAND
+    123    150.2 WindowServer
+    77     8.0   Google Chrome
+    99     12.5  cmux
+    1      0.0   launchd
+    """
+
+    let processes = TopParser.processes(from: output, limit: 3)
+
+    expect(processes.count == 3, "expected the top 3 from the last sample", testName: testName)
+    expect(processes[0].name == "WindowServer", "expected highest-CPU (incl. system) process first", testName: testName)
+    expect(processes[0].id == 123, "expected pid parsed", testName: testName)
+    expect(processes[0].cpuPercent == 150.2, "expected per-core CPU parsed", testName: testName)
+    expect(processes[1].name == "cmux", "expected ordering by CPU", testName: testName)
+    expect(processes[2].name == "Google Chrome", "expected command with spaces preserved", testName: testName)
+    expect(!processes.contains { $0.name == "firstsample" }, "expected the first (since-boot) sample to be ignored", testName: testName)
+
+    // Excluding our own `top` pid keeps it out of the list.
+    let excluded = TopParser.processes(from: output, limit: 3, excluding: [123])
+    expect(!excluded.contains { $0.id == 123 }, "expected the excluded pid (our own top) to be filtered out", testName: testName)
+    expect(excluded.first?.name == "cmux", "expected the next process to take the top slot", testName: testName)
 }
 
 @MainActor
@@ -220,6 +258,56 @@ func testMergingUpdatesExpensiveFieldsAndIsCarriedForward() {
     expect(next.publicIPv4 == "1.2.3.4", "expected public IP carried across cheap samples", testName: testName)
 }
 
+@MainActor
+func testNetworkReferenceFloorKeepsQuietTrafficLow() {
+    let testName = #function
+    let floor = 1_048_576.0
+    let withFloor = NetworkGraphLayout.bars(
+        rxHistory: [100_000],
+        txHistory: [0],
+        size: CGSize(width: 10, height: 20),
+        referenceFloor: floor
+    )
+    let withoutFloor = NetworkGraphLayout.bars(
+        rxHistory: [100_000],
+        txHistory: [0],
+        size: CGSize(width: 10, height: 20)
+    )
+
+    let quietRx = withFloor.first { $0.series == .networkRx }?.rect.height ?? -1
+    let amplifiedRx = withoutFloor.first { $0.series == .networkRx }?.rect.height ?? -1
+
+    expect(quietRx > 0 && quietRx < 1.5, "expected sub-floor traffic to render small (was \(quietRx))", testName: testName)
+    expect(amplifiedRx > 9, "expected no-floor normalization to fill the half height", testName: testName)
+}
+
+@MainActor
+func testLoadReferenceFloorKeepsQuietMachineLow() {
+    let testName = #function
+    let layout = LoadGraphLayout.points(
+        history: [1.0],
+        size: CGSize(width: 100, height: 20),
+        referenceFloor: 10
+    )
+
+    expect(layout.peak == 10, "expected the core-count floor to set the scale", testName: testName)
+    expect(layout.points.first.map { $0.y > 16 } ?? false, "expected a load of 1 on 10 cores to sit near the bottom", testName: testName)
+}
+
+@MainActor
+func testGraphHeadroomReservesTopSpace() {
+    let testName = #function
+    let bars = CPUGraphLayout.bars(
+        userHistory: [1.0],
+        systemHistory: [0],
+        size: CGSize(width: 10, height: 20),
+        topInset: 4
+    )
+
+    let userBar = bars.first { $0.series == .cpuUser }
+    expect(userBar?.rect.minY == 4, "expected a saturated bar to stop at the top inset, not the edge", testName: testName)
+}
+
 let logicTests: [@MainActor () -> Void] = [
     testSamplesEverySecondAndUpdatesVisualsEveryFiveSeconds,
     testThreeSeparateStatusItemsAreConfigured,
@@ -233,7 +321,11 @@ let logicTests: [@MainActor () -> Void] = [
     testUptimeFormatter,
     testRateFormatterUsesBinaryUnits,
     testNettopParserComputesRatesFromBlockDelta,
-    testMergingUpdatesExpensiveFieldsAndIsCarriedForward
+    testTopParserReadsSecondSampleAndKeepsTopN,
+    testMergingUpdatesExpensiveFieldsAndIsCarriedForward,
+    testNetworkReferenceFloorKeepsQuietTrafficLow,
+    testLoadReferenceFloorKeepsQuietMachineLow,
+    testGraphHeadroomReservesTopSpace
 ]
 
 @MainActor

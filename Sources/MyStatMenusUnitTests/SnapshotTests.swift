@@ -23,9 +23,9 @@ private struct SnapshotCase {
 private func fixtureSnapshot() -> StatsSnapshot {
     let cpuUser = (0..<36).map { 0.15 + 0.25 * abs(sin(Double($0) / 4)) }
     let cpuSystem = (0..<36).map { 0.05 + 0.1 * abs(cos(Double($0) / 5)) }
-    let rx = (0..<36).map { 40_000 + 380_000 * abs(sin(Double($0) / 3)) }
-    let tx = (0..<36).map { 10_000 + 60_000 * abs(cos(Double($0) / 6)) }
-    let load = (0..<36).map { 1.5 + 2.0 * abs(sin(Double($0) / 7)) }
+    let rx = (0..<36).map { 200_000 + 1_500_000 * abs(sin(Double($0) / 3)) }
+    let tx = (0..<36).map { 50_000 + 300_000 * abs(cos(Double($0) / 6)) }
+    let load = (0..<36).map { 4.0 + 8.0 * abs(sin(Double($0) / 7)) }
 
     return StatsSnapshot(
         cpuLoad: 2.31,
@@ -61,7 +61,8 @@ private func fixtureSnapshot() -> StatsSnapshot {
             NetworkProcess(id: 1, name: "elastic-endpoint", rxBytesPerSecond: 549_000, txBytesPerSecond: 109_000),
             NetworkProcess(id: 2, name: "Slack", rxBytesPerSecond: 76_000, txBytesPerSecond: 9_000),
             NetworkProcess(id: 3, name: "Spotify", rxBytesPerSecond: 0, txBytesPerSecond: 0)
-        ]
+        ],
+        coreCount: 10
     )
 }
 
@@ -78,6 +79,10 @@ private func snapshotCases() -> [SnapshotCase] {
         cases.append(SnapshotCase(name: "cpu-utilization-popover-\(suffix)", colorScheme: scheme, view: AnyView(CPUUtilizationPopover(snapshot: snapshot))))
         cases.append(SnapshotCase(name: "network-popover-\(suffix)", colorScheme: scheme, view: AnyView(NetworkActivityPopover(snapshot: snapshot))))
     }
+
+    // Selected (popover-open) state: the light highlight behind the item.
+    cases.append(SnapshotCase(name: "cpu-graph-item-selected-dark", colorScheme: .dark, view: AnyView(CPUGraphStatusItemView(snapshot: snapshot, isSelected: true))))
+    cases.append(SnapshotCase(name: "network-graph-item-selected-dark", colorScheme: .dark, view: AnyView(NetworkGraphStatusItemView(snapshot: snapshot, isSelected: true))))
 
     return cases
 }

@@ -3,6 +3,12 @@ import SwiftUI
 
 public enum PopoverMetrics {
     public static let width: CGFloat = 264
+    /// Fraction of each dropdown graph's height kept clear above the peak
+    /// (peak reaches 90% of the height).
+    static let graphHeadroom: CGFloat = 0.10
+    /// Network throughput that counts as "a lot" — the minimum full-scale value
+    /// so quiet traffic reads proportionally low rather than filling the graph.
+    static let networkFullScaleBytesPerSecond: Double = 1024 * 1024
 }
 
 private extension Color {
@@ -48,7 +54,7 @@ public struct CPUUtilizationPopover: View {
             CPUGraphView(
                 userHistory: snapshot.cpuUserHistory,
                 systemHistory: snapshot.cpuSystemHistory,
-                headroom: 6
+                headroomFraction: PopoverMetrics.graphHeadroom
             )
             .frame(height: 56)
             .background(.quaternary.opacity(0.4))
@@ -91,7 +97,8 @@ public struct NetworkActivityPopover: View {
             NetworkGraphView(
                 rxHistory: snapshot.networkRxHistory,
                 txHistory: snapshot.networkTxHistory,
-                headroom: 6
+                headroomFraction: PopoverMetrics.graphHeadroom,
+                referenceFloor: PopoverMetrics.networkFullScaleBytesPerSecond
             )
             .frame(height: 56)
             .background(.quaternary.opacity(0.4))
@@ -142,8 +149,12 @@ struct LoadAverageSection: View {
         let peak = snapshot.loadHistory.max() ?? 0
         VStack(alignment: .leading, spacing: 6) {
             SectionHeader("Load Average")
-            LoadGraphView(history: snapshot.loadHistory)
-                .frame(height: 44)
+            LoadGraphView(
+                history: snapshot.loadHistory,
+                headroomFraction: PopoverMetrics.graphHeadroom,
+                referenceFloor: Double(max(snapshot.coreCount, 1))
+            )
+            .frame(height: 44)
                 .background(.quaternary.opacity(0.4))
                 .clipShape(RoundedRectangle(cornerRadius: 4))
             Text("Peak Load: \(StatFormatters.load(peak))")

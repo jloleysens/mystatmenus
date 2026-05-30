@@ -2,17 +2,19 @@ import AppKit
 import Combine
 import MyStatMenusCore
 import MyStatMenusUI
+import ObjectiveC.runtime
 import SwiftUI
 
 @MainActor
-final class StatusBarController: NSObject {
+final class StatusBarController: NSObject, NSPopoverDelegate {
     private let monitor: StatsMonitor
     private var cancellable: AnyCancellable?
 
     private var statusItems: [StatusItemKind: NSStatusItem] = [:]
     private var popovers: [StatusItemKind: NSPopover] = [:]
     private var popoverHosts: [StatusItemKind: NSHostingController<AnyView>] = [:]
-    private var graphHosts: [StatusItemKind: PassthroughHostingView<AnyView>] = [:]
+    private var itemHosts: [StatusItemKind: PassthroughHostingView<AnyView>] = [:]
+    private var selectedKind: StatusItemKind?
 
     init(monitor: StatsMonitor) {
         self.monitor = monitor
@@ -30,7 +32,8 @@ final class StatusBarController: NSObject {
 
     private func configureItems() {
         for kind in StatusItemKind.allCases {
-            let length = kind.fixedStatusItemLength ?? NSStatusItem.variableLength
+            // The load item has no fixed width; size it to its content in update().
+            let length = kind.fixedStatusItemLength ?? 44
             let item = NSStatusBar.system.statusItem(withLength: length)
             statusItems[kind] = item
             configureButton(item.button, for: kind)
@@ -43,33 +46,31 @@ final class StatusBarController: NSObject {
             return
         }
 
+        // Swap in a button that draws nothing itself — no AppKit dark press
+        // highlight. All content and the light selection are rendered by the
+        // hosted SwiftUI view below.
+        object_setClass(button, NonHighlightingStatusBarButton.self)
+
         button.tag = kind.tag
         button.target = self
         button.action = #selector(togglePopover(_:))
         button.toolTip = kind.tooltip
+        button.title = ""
+        button.image = nil
+        button.isBordered = false
 
-        switch kind {
-        case .cpuLoad:
-            button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        case .cpuUtilization, .networkActivity:
-            button.title = ""
-            button.image = nil
-            button.isBordered = false
-            (button.cell as? NSButtonCell)?.highlightsBy = []
-
-            let host = PassthroughHostingView(rootView: statusItemView(for: kind, snapshot: .empty))
-            host.translatesAutoresizingMaskIntoConstraints = false
-            host.wantsLayer = true
-            host.layer?.backgroundColor = NSColor.clear.cgColor
-            button.addSubview(host)
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: button.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: button.trailingAnchor),
-                host.topAnchor.constraint(equalTo: button.topAnchor, constant: 1),
-                host.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -1)
-            ])
-            graphHosts[kind] = host
-        }
+        let host = PassthroughHostingView(rootView: statusItemView(for: kind, snapshot: .empty))
+        host.translatesAutoresizingMaskIntoConstraints = false
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+        button.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+            host.topAnchor.constraint(equalTo: button.topAnchor),
+            host.bottomAnchor.constraint(equalTo: button.bottomAnchor)
+        ])
+        itemHosts[kind] = host
     }
 
     private func makePopover(for kind: StatusItemKind) -> NSPopover {
@@ -78,6 +79,7 @@ final class StatusBarController: NSObject {
 
         let popover = NSPopover()
         popover.behavior = .transient
+        popover.delegate = self
         popover.contentViewController = host
         popoverHosts[kind] = host
         return popover
@@ -86,13 +88,14 @@ final class StatusBarController: NSObject {
     // MARK: Updates
 
     private func update(with snapshot: StatsSnapshot) {
-        if let loadButton = statusItems[.cpuLoad]?.button {
-            loadButton.title = StatFormatters.load(snapshot.cpuLoad)
-        }
-
-        for (kind, host) in graphHosts {
+        for (kind, host) in itemHosts {
             host.rootView = statusItemView(for: kind, snapshot: snapshot)
             host.needsDisplay = true
+        }
+
+        // Size the variable-width load item to fit its number.
+        if let host = itemHosts[.cpuLoad] {
+            statusItems[.cpuLoad]?.length = max(host.fittingSize.width, 32)
         }
 
         // Refresh popover contents so any open popover updates live.
@@ -120,6 +123,21 @@ final class StatusBarController: NSObject {
 
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+        // Light "selected" highlight (like other menu items) while open.
+        selectedKind = kind
+        update(with: monitor.snapshot)
+    }
+
+    // Drop the selection highlight when a popover closes (including transient
+    // dismissal by clicking elsewhere).
+    func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover else {
+            return
+        }
+        for (kind, popover) in popovers where popover === closed && selectedKind == kind {
+            selectedKind = nil
+        }
+        update(with: monitor.snapshot)
     }
 
     // MARK: View builders
@@ -127,11 +145,11 @@ final class StatusBarController: NSObject {
     private func statusItemView(for kind: StatusItemKind, snapshot: StatsSnapshot) -> AnyView {
         switch kind {
         case .cpuLoad:
-            AnyView(EmptyView())
+            AnyView(CPULoadStatusItemView(snapshot: snapshot, isSelected: selectedKind == .cpuLoad))
         case .cpuUtilization:
-            AnyView(CPUGraphStatusItemView(snapshot: snapshot))
+            AnyView(CPUGraphStatusItemView(snapshot: snapshot, isSelected: selectedKind == .cpuUtilization))
         case .networkActivity:
-            AnyView(NetworkGraphStatusItemView(snapshot: snapshot))
+            AnyView(NetworkGraphStatusItemView(snapshot: snapshot, isSelected: selectedKind == .networkActivity))
         }
     }
 
@@ -151,6 +169,24 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
     }
+}
+
+/// A status-bar button that never reports itself highlighted, so AppKit never
+/// draws the default dark rounded press background. We draw our own light
+/// selection while a popover is open instead.
+final class NonHighlightingStatusBarButton: NSStatusBarButton {
+    override var isHighlighted: Bool {
+        get { false }
+        set {}
+    }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(false)
+    }
+
+    // Draw nothing: AppKit's default press fill is what produced the dark
+    // rounded background. Content + selection come from the hosted SwiftUI view.
+    override func draw(_ dirtyRect: NSRect) {}
 }
 
 private extension StatusItemKind {

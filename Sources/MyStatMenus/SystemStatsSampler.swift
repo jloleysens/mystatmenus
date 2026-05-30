@@ -51,7 +51,8 @@ final class SystemStatsSampler {
             uptimeSeconds: Self.uptime(),
             localIPv4: addresses.ipv4,
             localIPv6: addresses.ipv6,
-            interfaces: Self.interfaces(connectedBSDNames: addresses.connectedBSDNames)
+            interfaces: Self.interfaces(connectedBSDNames: addresses.connectedBSDNames),
+            coreCount: ProcessInfo.processInfo.activeProcessorCount
         )
     }
 

@@ -16,12 +16,13 @@ public extension GraphSeries {
 public struct CPUGraphView: View {
     let userHistory: [Double]
     let systemHistory: [Double]
-    var headroom: CGFloat = 0
+    /// Fraction of the height kept clear at the top (0...1); peak reaches 1 - this.
+    var headroomFraction: CGFloat = 0
 
-    public init(userHistory: [Double], systemHistory: [Double], headroom: CGFloat = 0) {
+    public init(userHistory: [Double], systemHistory: [Double], headroomFraction: CGFloat = 0) {
         self.userHistory = userHistory
         self.systemHistory = systemHistory
-        self.headroom = headroom
+        self.headroomFraction = headroomFraction
     }
 
     public var body: some View {
@@ -31,7 +32,7 @@ public struct CPUGraphView: View {
                 systemHistory: systemHistory,
                 size: size,
                 capacity: StatsConfiguration.maxHistorySamples,
-                topInset: headroom
+                topInset: size.height * headroomFraction
             )
             for bar in bars {
                 context.fill(Path(bar.rect), with: .color(bar.series.color.opacity(0.9)))
@@ -45,12 +46,16 @@ public struct CPUGraphView: View {
 public struct NetworkGraphView: View {
     let rxHistory: [Double]
     let txHistory: [Double]
-    var headroom: CGFloat = 0
+    /// Fraction of the height kept clear at the top and bottom (0...1).
+    var headroomFraction: CGFloat = 0
+    /// Minimum full-scale throughput in bytes/sec (quiet traffic reads low).
+    var referenceFloor: Double = 0
 
-    public init(rxHistory: [Double], txHistory: [Double], headroom: CGFloat = 0) {
+    public init(rxHistory: [Double], txHistory: [Double], headroomFraction: CGFloat = 0, referenceFloor: Double = 0) {
         self.rxHistory = rxHistory
         self.txHistory = txHistory
-        self.headroom = headroom
+        self.headroomFraction = headroomFraction
+        self.referenceFloor = referenceFloor
     }
 
     public var body: some View {
@@ -66,7 +71,8 @@ public struct NetworkGraphView: View {
                 txHistory: txHistory,
                 size: size,
                 capacity: StatsConfiguration.maxHistorySamples,
-                inset: headroom
+                inset: size.height * headroomFraction,
+                referenceFloor: referenceFloor
             )
             for bar in bars {
                 context.fill(Path(bar.rect), with: .color(bar.series.color.opacity(0.9)))
@@ -79,12 +85,16 @@ public struct NetworkGraphView: View {
 public struct LoadGraphView: View {
     let history: [Double]
     var tint: Color = .blue
-    var headroom: CGFloat = 0
+    /// Fraction of the height kept clear at the top (0...1); peak reaches 1 - this.
+    var headroomFraction: CGFloat = 0
+    /// Minimum full-scale load (e.g. logical core count) so a quiet machine reads low.
+    var referenceFloor: Double = 0
 
-    public init(history: [Double], tint: Color = .blue, headroom: CGFloat = 0) {
+    public init(history: [Double], tint: Color = .blue, headroomFraction: CGFloat = 0, referenceFloor: Double = 0) {
         self.history = history
         self.tint = tint
-        self.headroom = headroom
+        self.headroomFraction = headroomFraction
+        self.referenceFloor = referenceFloor
     }
 
     public var body: some View {
@@ -93,8 +103,9 @@ public struct LoadGraphView: View {
                 history: history,
                 size: size,
                 capacity: StatsConfiguration.maxHistorySamples,
-                topInset: headroom,
-                bottomInset: headroom
+                topInset: size.height * headroomFraction,
+                bottomInset: 0,
+                referenceFloor: referenceFloor
             )
             guard layout.points.count > 1 else {
                 return

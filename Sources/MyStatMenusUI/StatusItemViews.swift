@@ -4,24 +4,48 @@ import SwiftUI
 /// The numeric CPU-load value shown directly in the menu bar (e.g. "22,76").
 public struct CPULoadStatusItemView: View {
     let snapshot: StatsSnapshot
+    var isSelected: Bool = false
 
-    public init(snapshot: StatsSnapshot) {
+    public init(snapshot: StatsSnapshot, isSelected: Bool = false) {
         self.snapshot = snapshot
+        self.isSelected = isSelected
     }
 
     public var body: some View {
         Text(StatFormatters.load(snapshot.cpuLoad))
             .font(.system(size: 12, weight: .medium, design: .monospaced))
             .monospacedDigit()
+            .padding(.horizontal, 5)
+            .frame(height: 18)
+            .modifier(StatusItemSelection(isSelected: isSelected))
+            .contentShape(Rectangle())
+    }
+}
+
+/// Light rounded highlight drawn behind a status item while its popover is
+/// open — matching the selection other menu-bar items show (instead of the
+/// button's dark default press fill).
+struct StatusItemSelection: ViewModifier {
+    let isSelected: Bool
+
+    func body(content: Content) -> some View {
+        content.background {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Color.white.opacity(0.28))
+            }
+        }
     }
 }
 
 /// Vertical "CPU" label + the stacked user/system mini graph.
 public struct CPUGraphStatusItemView: View {
     let snapshot: StatsSnapshot
+    var isSelected: Bool = false
 
-    public init(snapshot: StatsSnapshot) {
+    public init(snapshot: StatsSnapshot, isSelected: Bool = false) {
         self.snapshot = snapshot
+        self.isSelected = isSelected
     }
 
     public var body: some View {
@@ -34,6 +58,7 @@ public struct CPUGraphStatusItemView: View {
             .frame(width: 42, height: 18)
         }
         .frame(width: StatusItemKind.cpuUtilization.fixedStatusItemLength, height: 18)
+        .modifier(StatusItemSelection(isSelected: isSelected))
         .contentShape(Rectangle())
     }
 }
@@ -41,9 +66,11 @@ public struct CPUGraphStatusItemView: View {
 /// Diagonal up/down network arrows + the bi-directional activity mini graph.
 public struct NetworkGraphStatusItemView: View {
     let snapshot: StatsSnapshot
+    var isSelected: Bool = false
 
-    public init(snapshot: StatsSnapshot) {
+    public init(snapshot: StatsSnapshot, isSelected: Bool = false) {
         self.snapshot = snapshot
+        self.isSelected = isSelected
     }
 
     public var body: some View {
@@ -56,6 +83,7 @@ public struct NetworkGraphStatusItemView: View {
             .frame(width: 42, height: 18)
         }
         .frame(width: StatusItemKind.networkActivity.fixedStatusItemLength, height: 18)
+        .modifier(StatusItemSelection(isSelected: isSelected))
         .contentShape(Rectangle())
     }
 }
