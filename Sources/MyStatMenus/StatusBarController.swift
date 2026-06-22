@@ -100,6 +100,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
         // Refresh popover contents so any open popover updates live.
         for (kind, host) in popoverHosts {
+            guard popovers[kind]?.isShown == true else {
+                continue
+            }
             host.rootView = popoverView(for: kind, snapshot: snapshot)
         }
     }
@@ -125,6 +128,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         popover.contentViewController?.view.window?.makeKey()
         // Light "selected" highlight (like other menu items) while open.
         selectedKind = kind
+        updateProcessSampling()
         update(with: monitor.snapshot)
     }
 
@@ -137,7 +141,13 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         for (kind, popover) in popovers where popover === closed && selectedKind == kind {
             selectedKind = nil
         }
+        updateProcessSampling()
         update(with: monitor.snapshot)
+    }
+
+    private func updateProcessSampling() {
+        let needsProcesses = popovers[.cpuUtilization]?.isShown == true || popovers[.networkActivity]?.isShown == true
+        monitor.setProcessSamplingEnabled(needsProcesses)
     }
 
     // MARK: View builders

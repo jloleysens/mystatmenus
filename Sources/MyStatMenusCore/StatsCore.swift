@@ -8,7 +8,7 @@ public enum StatsConfiguration {
 
     /// Expensive collectors (process lists, public IP) run on their own slower
     /// cadence so they never block the once-a-second cheap sampling loop.
-    public static let processSampleIntervalSeconds: TimeInterval = 3
+    public static let processSampleIntervalSeconds: TimeInterval = 15
     public static let publicIPRefreshIntervalSeconds: TimeInterval = 300
     public static let maxProcessRows = 10
 

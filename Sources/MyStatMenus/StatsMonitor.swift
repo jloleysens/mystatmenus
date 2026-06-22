@@ -24,12 +24,6 @@ final class StatsMonitor: ObservableObject {
                 self?.sampleAndPublishIfNeeded()
             }
         }
-        processTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refreshProcesses()
-                try? await Task.sleep(nanoseconds: UInt64(StatsConfiguration.processSampleIntervalSeconds * 1_000_000_000))
-            }
-        }
         publicIPTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refreshPublicIP()
@@ -42,6 +36,14 @@ final class StatsMonitor: ObservableObject {
         sampleTask?.cancel()
         processTask?.cancel()
         publicIPTask?.cancel()
+    }
+
+    func setProcessSamplingEnabled(_ isEnabled: Bool) {
+        if isEnabled {
+            startProcessSamplingIfNeeded()
+        } else {
+            stopProcessSampling()
+        }
     }
 
     private func sampleAndPublish() {
@@ -62,6 +64,24 @@ final class StatsMonitor: ObservableObject {
 
     private func sample() {
         sampledSnapshot = sampledSnapshot.appending(sampler.sample(), maxSamples: StatsConfiguration.maxHistorySamples)
+    }
+
+    private func startProcessSamplingIfNeeded() {
+        guard processTask == nil else {
+            return
+        }
+
+        processTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshProcesses()
+                try? await Task.sleep(nanoseconds: UInt64(StatsConfiguration.processSampleIntervalSeconds * 1_000_000_000))
+            }
+        }
+    }
+
+    private func stopProcessSampling() {
+        processTask?.cancel()
+        processTask = nil
     }
 
     private func refreshProcesses() async {
